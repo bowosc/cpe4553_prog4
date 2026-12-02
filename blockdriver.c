@@ -21,10 +21,9 @@ int openDisk(char *filename, int nBytes) {
 
     // If nBytes is 0, an existing disk is opened, and the
     // content must not be overwritten in this function.
+    // Hence, we open the file for appending.
 
-    printf("An existing disk is opened, and the content must not be "
-           "overwritten.\n");
-    return -1;
+    return open(filename, O_RDWR);
   } else if (nBytes < BLOCKSIZE) {
 
     // If nBytes
@@ -58,7 +57,7 @@ int openDisk(char *filename, int nBytes) {
   // read/write/file operations go here
 
   // set file up to nBytes to all zeros
-  char zero = 0;
+  const char zero = 0;
   int i = 0;
   while (i < nBytes) {
     write(disk, &zero, 1); // set to zeros
