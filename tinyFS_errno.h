@@ -8,14 +8,14 @@
 // Generic success
 #define TFS_SUCCESS 0
 
-// ---- Disk emulator (libDisk) errors ----
+// libDisk errors
 #define TFS_EDISKOPEN -1 // could not open the underlying Unix file
 #define TFS_EDISKSIZE -2 // requested disk size is smaller than BLOCKSIZE
 #define TFS_EBADDISK -3 // disk number is invalid / not opened
 #define TFS_EBADBLOCK -4 // logical block number out of range
 #define TFS_EIO -5 // read()/write()/lseek() failed on the disk file
 
-// ---- File system (libTinyFS) errors ----
+// file system errors
 #define TFS_ENOTMOUNTED -6  // no file system is currently mounted
 #define TFS_EMOUNTED -7  // a file system is already mounted
 #define TFS_EBADMAGIC -8  // magic number mismatch; not a TinyFS disk
