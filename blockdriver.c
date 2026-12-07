@@ -20,8 +20,8 @@ int openDisk(char *filename, int nBytes) {
   if (nBytes == 0) {
 
     // If nBytes is 0, an existing disk is opened, and the
-    // content must not be overwritten in this function.
-    // Hence, we open the file for appending.
+    // content must not be overwritten **in this function**.
+    // Hence, we open the file, but dont create or overwrite it.
 
     return open(filename, O_RDWR);
   } else if (nBytes < BLOCKSIZE) {
