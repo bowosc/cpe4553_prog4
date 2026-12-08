@@ -1,7 +1,9 @@
 #include "tinyFS.h"
 #include "tinyFS_errno.h"
 #include "blockdriver.h"
+#include <stdio.h>
 #include <string.h>
+#include <time.h> 
 
 // Block type codes (byte 0 of each block)
 #define BLOCK_SUPER 1
@@ -25,6 +27,11 @@
 // Inode-only
 #define OFF_NAME 4 // file name (up to 10 chars + null)
 #define OFF_SIZE 16 // int, file size in bytes
+
+// Timestamp stuff
+#define OFF_CREATED_TIME 20 // int, creation time
+#define OFF_MODIFIED_TIME 24 // int, last-modified
+#define OFF_ACCESS_TIME 28 // int, last-access
 
 #define MAX_OPEN 20
 
@@ -197,6 +204,12 @@ fileDescriptor tfs_openFile(char *name) {
 
     // big if statement
     if (blk[OFF_TYPE] == BLOCK_INODE && strcmp((char *)(blk + OFF_NAME), name) == 0) {
+
+      // set access time to now
+      int now = (int) time(NULL);
+      memcpy(blk + OFF_ACCESS_TIME, &now, sizeof(int)); 
+      writeBlock(mountedDisk, i, blk); 
+
       inode = i;
       break;
     }
@@ -207,11 +220,19 @@ fileDescriptor tfs_openFile(char *name) {
     inode = allocBlock();
     if (inode < 0) return inode;
 
+
     memset(blk, 0, BLOCKSIZE);
-    blk[OFF_TYPE] = BLOCK_INODE;
-    blk[OFF_MAGIC] = TFS_MAGIC;
+    blk[OFF_TYPE] = BLOCK_INODE; // set block as an inode
+    blk[OFF_MAGIC] = TFS_MAGIC; // set magic number
     blk[OFF_LINK] = 0; // no data extents yet
-    strcpy((char *)(blk + OFF_NAME), name);
+    
+    // set timestamps all to now
+    int now = (int)time(NULL); 
+    memcpy(blk + OFF_CREATED_TIME, &now, sizeof(int));
+    memcpy(blk + OFF_ACCESS_TIME, &now, sizeof(int));
+    memcpy(blk + OFF_MODIFIED_TIME, &now, sizeof(int));
+
+    strcpy((char *)(blk + OFF_NAME), name); // copy file name into block, starting at block start + name offset
     int zero = 0;
     memcpy(blk + OFF_SIZE, &zero, sizeof(int));
 
@@ -239,6 +260,27 @@ int tfs_closeFile(fileDescriptor FD) {
 
   openTable[FD].inUse = 0;
   return TFS_SUCCESS;
+}
+
+
+
+int tfs_readFileInfo(fileDescriptor FD) {
+
+  /*
+  returns the file’s creation time or all info (up to you if you want to make multiple functions).
+  probably should read the inode, get the three timestamp ints, return.
+  */
+
+  if (mountedDisk == -1) return TFS_ENOTMOUNTED; // not mounted
+  if (FD < 0 || FD >= MAX_OPEN || !openTable[FD].inUse) return TFS_EBADFD; //bad fd
+
+  unsigned char iblk[BLOCKSIZE];
+  if (readBlock(mountedDisk, openTable[FD].inode, iblk) < 0) return TFS_EIO; 
+
+  // return the file's creation time
+  int created;
+  memcpy(&created, iblk + OFF_CREATED_TIME, sizeof(int));
+  return created;
 }
 
 /*
@@ -283,6 +325,7 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
     eblk[OFF_TYPE] = BLOCK_EXTENT;
     eblk[OFF_MAGIC] = TFS_MAGIC;
     eblk[OFF_LINK] = 0;
+
     memcpy(eblk + OFF_DATA, buffer + written, chunk);
     if (writeBlock(mountedDisk, b, eblk) < 0) return TFS_EIO;
     written += chunk;
@@ -302,6 +345,10 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
   // update the inode, reset the file pointer
   iblk[OFF_LINK] = first;
   memcpy(iblk + OFF_SIZE, &size, sizeof(int));
+
+  // update modified time
+  int now = (int)time(NULL); 
+  memcpy(iblk + OFF_MODIFIED_TIME, &now, sizeof(int)); 
   if (writeBlock(mountedDisk, inode, iblk) < 0) return TFS_EIO;
 
   openTable[FD].ptr = 0;

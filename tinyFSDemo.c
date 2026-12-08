@@ -76,6 +76,17 @@ int main() {
   small[n] = '\0';
   printf("read from file two: %s\n", small);
 
+
+  int file_1_created = tfs_readFileInfo(fd);
+  int file_2_created = tfs_readFileInfo(fd2);
+  int file_3_created = tfs_readFileInfo(fd3);
+
+
+  printf("file 1 created timestamp: %d\n", file_1_created);
+  printf("file 2 created timestamp: %d\n", file_2_created);
+  printf("file 3 created timestamp: %d\n", file_3_created);
+
+
   // delete a file, then close/unmount
   printf("delete first file: %d\n", tfs_deleteFile(fd));
   printf("close second file: %d\n", tfs_closeFile(fd2));

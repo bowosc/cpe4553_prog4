@@ -77,4 +77,7 @@ success/error codes.
 */
 int tfs_seek(fileDescriptor FD, int offset);
 
+/* Prints the creation, modification and access times of an open file. */
+int tfs_readFileInfo(fileDescriptor FD); // new timestamp stuff
+
 #endif
