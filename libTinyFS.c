@@ -119,29 +119,30 @@ int tfs_mkfs(char *filename, int size_bytes) {
     return TFS_EDISKSIZE;
   }
 
-  unsigned char the_block[BLOCKSIZE];
+  unsigned char tmp_block[BLOCKSIZE];
+
+  memset(tmp_block, 0, BLOCKSIZE); // 0-init the block
+  tmp_block[OFF_TYPE] = BLOCK_FREE;
+  tmp_block[OFF_MAGIC] = TFS_MAGIC;
 
   // Blocks 1 to total-1 are free and chained together; 0 is the end
   for (int i = 1; i < total; i++) {
-    memset(the_block, 0, BLOCKSIZE);
-    the_block[OFF_TYPE] = BLOCK_FREE;
-    the_block[OFF_MAGIC] = TFS_MAGIC;
-    the_block[OFF_LINK] = (i + 1 < total) ? (i + 1) : 0;
+    tmp_block[OFF_LINK] = (i + 1 < total) ? (i + 1) : 0;
 
-    if (writeBlock(disk, i, the_block) < 0) {
+    if (writeBlock(disk, i, tmp_block) < 0) {
       closeDisk(disk);
       return TFS_EIO;
     }
   }
 
   // Superblock at block 0: magic, first free block, and the block count
-  memset(the_block, 0, BLOCKSIZE);
-  the_block[OFF_TYPE] = BLOCK_SUPER;
-  the_block[OFF_MAGIC] = TFS_MAGIC;
-  the_block[OFF_LINK] = 1; // first free block
-  memcpy(the_block + OFF_NBLOCKS, &total, sizeof(int));
+  memset(tmp_block, 0, BLOCKSIZE); // 0-init
+  tmp_block[OFF_TYPE] = BLOCK_SUPER;
+  tmp_block[OFF_MAGIC] = TFS_MAGIC;
+  tmp_block[OFF_LINK] = 1; // first free block
+  memcpy(tmp_block + OFF_NBLOCKS, &total, sizeof(int));
 
-  if (writeBlock(disk, 0, the_block) < 0) {
+  if (writeBlock(disk, 0, tmp_block) < 0) {
     closeDisk(disk);
     return TFS_EIO;
   }
@@ -539,7 +540,7 @@ int tfs_seek(fileDescriptor file_descriptor, int offset) {
 
   // seek offset out of range
   if (offset < 0) {
-    TFS_EBADSEEK;
+    return TFS_EBADSEEK;
   }
 
   openTable[file_descriptor].ptr = offset;
