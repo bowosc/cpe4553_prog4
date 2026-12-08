@@ -1,10 +1,14 @@
 #include "tinyFS.h"
 #include "tinyFS_errno.h"
 
+#include <unistd.h>
+
 #include <stdio.h>
 #include <string.h>
 
 int main() {
+    printf("Note that this demo uses sleep functions to test the timestamp feature.\n");
+
 
   // make new file system
 
@@ -16,18 +20,25 @@ int main() {
   printf("mount: %d\n", mount);
 
   // open (create) a file
+  // set created time for timestamp
   fileDescriptor fd = tfs_openFile("afile");
   printf("opened file. fd=%d\n", fd);
+
+  sleep(1);
 
   // write a whole buffer to the file (more than one block, 252 bytes each)
   char write_buffer[300];
   for (int i = 0; i < 300; i++) {
     write_buffer[i] = 'A' + (i % 26);
   }
+  // sets modified time for timestamp
   int write_ret_val = tfs_writeFile(fd, write_buffer, 300);
   printf("first 26 of written bytes: %.26s\n", write_buffer);
 
+  sleep(1);
+
   // read the whole file back. how do you eat an elephant
+  // sets accessed time for timestamp
   int seek_ret_val = tfs_seek(fd, 0);
   char read_buffer[300];
   int n = 0;
@@ -78,13 +89,13 @@ int main() {
 
 
   int file_1_created = tfs_readFileInfo(fd);
-  int file_2_created = tfs_readFileInfo(fd2);
-  int file_3_created = tfs_readFileInfo(fd3);
+  int file_1_modified = tfs_getFileModifiedTime(fd);
+  int file_1_accessed = tfs_getFileAccessedTime(fd);
 
 
   printf("file 1 created timestamp: %d\n", file_1_created);
-  printf("file 2 created timestamp: %d\n", file_2_created);
-  printf("file 3 created timestamp: %d\n", file_3_created);
+  printf("file 1 modified timestamp: %d\n", file_1_modified);
+  printf("file 1 accessed timestamp: %d\n", file_1_accessed);
 
 
   // delete a file, then close/unmount

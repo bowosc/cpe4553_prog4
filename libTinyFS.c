@@ -266,10 +266,14 @@ int tfs_closeFile(fileDescriptor FD) {
 
 int tfs_readFileInfo(fileDescriptor FD) {
 
+  // just returns created time. see below functions
+
   /*
   Timestamps (10%)
   implement creation, modification and access timestamps for each file to be stored in the inode block
-  tfs_readFileInfo(fileDescriptor FD) /* returns the file’s creation time or all info (up to you if you want to make multiple functions)
+
+  returns the file’s creation time or all info (up to you if you want to make multiple functions)
+
   return format is up to you
   */
 
@@ -284,6 +288,39 @@ int tfs_readFileInfo(fileDescriptor FD) {
   memcpy(&created, iblk + OFF_CREATED_TIME, sizeof(int));
   return created;
 }
+
+int tfs_getFileModifiedTime(fileDescriptor FD) {
+
+  // same as above but for modified time
+
+  if (mountedDisk == -1) return TFS_ENOTMOUNTED; // not mounted
+  if (FD < 0 || FD >= MAX_OPEN || !openTable[FD].inUse) return TFS_EBADFD; //bad fd
+
+  unsigned char iblk[BLOCKSIZE];
+  if (readBlock(mountedDisk, openTable[FD].inode, iblk) < 0) return TFS_EIO; 
+
+  // return the file's creation time
+  int modded;
+  memcpy(&modded, iblk + OFF_MODIFIED_TIME, sizeof(int));
+  return modded;
+}
+
+int tfs_getFileAccessedTime(fileDescriptor FD) {
+
+  // same as above but for accessed time
+
+  if (mountedDisk == -1) return TFS_ENOTMOUNTED; // not mounted
+  if (FD < 0 || FD >= MAX_OPEN || !openTable[FD].inUse) return TFS_EBADFD; //bad fd
+
+  unsigned char iblk[BLOCKSIZE];
+  if (readBlock(mountedDisk, openTable[FD].inode, iblk) < 0) return TFS_EIO; 
+
+  // return the file's creation time
+  int access;
+  memcpy(&access, iblk + OFF_ACCESS_TIME, sizeof(int));
+  return access;
+}
+
 
 /*
 Writes 'buffer' of size 'size' (an entire file's content) to the file
