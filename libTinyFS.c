@@ -267,8 +267,10 @@ int tfs_closeFile(fileDescriptor FD) {
 int tfs_readFileInfo(fileDescriptor FD) {
 
   /*
-  returns the file’s creation time or all info (up to you if you want to make multiple functions).
-  probably should read the inode, get the three timestamp ints, return.
+  Timestamps (10%)
+  implement creation, modification and access timestamps for each file to be stored in the inode block
+  tfs_readFileInfo(fileDescriptor FD) /* returns the file’s creation time or all info (up to you if you want to make multiple functions)
+  return format is up to you
   */
 
   if (mountedDisk == -1) return TFS_ENOTMOUNTED; // not mounted
