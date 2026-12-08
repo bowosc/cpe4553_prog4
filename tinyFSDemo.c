@@ -7,8 +7,8 @@
 #include <string.h>
 
 int main() {
-    printf("Note that this demo uses sleep functions to test the timestamp feature.\n");
-
+  printf("Note that this demo uses sleep functions to test the timestamp "
+         "feature.\n");
 
   // make new file system
 
@@ -51,7 +51,8 @@ int main() {
   printf("write 300 bytes: %d\n", write_ret_val);
   printf("read %d bytes: %d\n", n, seek_ret_val);
 
-  printf("match (should be 1): %d\n", memcmp(write_buffer, read_buffer, 300) == 0);
+  printf("match (should be 1): %d\n",
+         memcmp(write_buffer, read_buffer, 300) == 0);
 
   // seek to an absolute offset and read one byte
   tfs_seek(fd, 100);
@@ -70,10 +71,9 @@ int main() {
 
   // a second, separate, smaller file
   fileDescriptor fd3 = tfs_openFile("cfile");
-  char* val_to_write = "hello test";
+  char *val_to_write = "hello test";
   tfs_writeFile(fd3, val_to_write, 12);
   printf("wrote to file two: %s\n", val_to_write);
-
 
   tfs_seek(fd3, 0);
   char small[13];
@@ -87,21 +87,47 @@ int main() {
   small[n] = '\0';
   printf("read from file two: %s\n", small);
 
-
   int file_1_created = tfs_readFileInfo(fd);
   int file_1_modified = tfs_getFileModifiedTime(fd);
   int file_1_accessed = tfs_getFileAccessedTime(fd);
-
 
   printf("file 1 created timestamp: %d\n", file_1_created);
   printf("file 1 modified timestamp: %d\n", file_1_modified);
   printf("file 1 accessed timestamp: %d\n", file_1_accessed);
 
-
   // delete a file, then close/unmount
   printf("delete first file: %d\n", tfs_deleteFile(fd));
   printf("close second file: %d\n", tfs_closeFile(fd2));
   printf("close third file: %d\n", tfs_closeFile(fd3));
+
+  fileDescriptor ro_fd = tfs_openFile("ro_file");
+  tfs_makeRW("ro_file");
+
+  // allocate a byte so we can write to it.
+  char initial = 0;
+  tfs_writeFile(ro_fd, &initial, sizeof(initial));
+
+  // write the byte.
+  tfs_seek(ro_fd, 0);
+  tfs_writeByte(ro_fd, 0x11);
+
+  tfs_makeRO("ro_file");
+
+  // read the byte we just wrote
+  char byte;
+  tfs_seek(ro_fd, 0);
+  tfs_readByte(ro_fd, &byte);
+
+  printf("Read byte after changing file from RW to RO: 0x%x "
+         "(expected 0x11)\n",
+         (unsigned char)byte);
+
+  int err = tfs_writeFile(ro_fd, "should not be written",
+                          sizeof("should not be written"));
+
+  printf("Error writing to read-only file? : %s (expected: true)\n",
+         (err == TFS_ERONLY) ? "true" : "false");
+
   printf("unmount: %d\n", tfs_unmount());
 
   return 0;

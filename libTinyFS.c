@@ -35,6 +35,8 @@ enum BlockOffsets {
   OFF_CREATED_TIME = 20,  // int, creation time
   OFF_MODIFIED_TIME = 24, // int, last-modified
   OFF_ACCESS_TIME = 28,   // int, last-access
+  // RDONLY-RW stuff
+  OFF_RW_MODE = 32,
 };
 
 #define DATA_PER_BLOCK (BLOCKSIZE - OFF_DATA)
@@ -381,6 +383,13 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
   if (readBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
+  int ro;
+  memcpy(&ro, iblk + OFF_RW_MODE, sizeof(ro));
+
+  if (ro != 0) {
+    return TFS_ERONLY;
+  }
+
   // free the old extent chain, if any
   int ext = iblk[OFF_LINK];
   while (ext != 0) {
@@ -458,6 +467,13 @@ int tfs_deleteFile(fileDescriptor FD) {
   int inode = openTable[FD].inode;
   if (readBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
+
+  int ro;
+  memcpy(&ro, iblk + OFF_RW_MODE, sizeof(ro));
+
+  if (ro != 0) {
+    return TFS_ERONLY;
+  }
 
   // free every data extent, then the inode itself
   int ext = iblk[OFF_LINK];
@@ -544,5 +560,166 @@ int tfs_seek(fileDescriptor file_descriptor, int offset) {
   }
 
   openTable[file_descriptor].ptr = offset;
+  return TFS_SUCCESS;
+}
+
+int tfs_makeRO(char *name) {
+
+  // wasn't mounted
+  if (mountedDisk == -1)
+    return TFS_ENOTMOUNTED;
+
+  // file name too long
+  if (strlen(name) > 10)
+    return TFS_ENAMELEN;
+
+  unsigned char blk[BLOCKSIZE];
+  int inode = -1;
+
+  // look for an existing inode with this name
+  for (int i = 1; i < numBlocks; i++) {
+    if (readBlock(mountedDisk, i, blk) < 0)
+      return TFS_EIO;
+
+    // big if statement
+    if (blk[OFF_TYPE] == BLOCK_INODE &&
+        strcmp((char *)(blk + OFF_NAME), name) == 0) {
+
+      // set access time to now
+      int now = (int)time(NULL);
+      memcpy(blk + OFF_ACCESS_TIME, &now, sizeof(int));
+
+      int rw_only = 1;
+      memcpy(blk + OFF_RW_MODE, &rw_only, sizeof(int));
+
+      if (writeBlock(mountedDisk, i, blk) < 0)
+        return TFS_EIO;
+
+      inode = i;
+      break;
+    }
+  }
+
+  // Not found: error
+  if (inode == -1) {
+
+    return TFS_ENOFILE;
+  }
+
+  return TFS_SUCCESS;
+}
+
+int tfs_makeRW(char *name) {
+
+  // wasn't mounted
+  if (mountedDisk == -1)
+    return TFS_ENOTMOUNTED;
+
+  // file name too long
+  if (strlen(name) > 10)
+    return TFS_ENAMELEN;
+
+  unsigned char blk[BLOCKSIZE];
+  int inode = -1;
+
+  // look for an existing inode with this name
+  for (int i = 1; i < numBlocks; i++) {
+    if (readBlock(mountedDisk, i, blk) < 0)
+      return TFS_EIO;
+
+    // big if statement
+    if (blk[OFF_TYPE] == BLOCK_INODE &&
+        strcmp((char *)(blk + OFF_NAME), name) == 0) {
+
+      // set access time to now
+      int now = (int)time(NULL);
+      memcpy(blk + OFF_ACCESS_TIME, &now, sizeof(int));
+
+      int rw = 0;
+      memcpy(blk + OFF_RW_MODE, &rw, sizeof(int));
+
+      if (writeBlock(mountedDisk, i, blk) < 0)
+        return TFS_EIO;
+
+      inode = i;
+      break;
+    }
+  }
+
+  // Not found: error
+  if (inode == -1) {
+
+    return TFS_ENOFILE;
+  }
+
+  return TFS_SUCCESS;
+}
+
+int tfs_writeByte(fileDescriptor FD, unsigned int data) {
+
+  // not mounted
+  if (mountedDisk == -1)
+    return TFS_ENOTMOUNTED;
+
+  // file descriptor not in the resource table
+  if (FD < 0 || FD >= MAX_OPEN || !openTable[FD].inUse)
+    return TFS_EBADFD;
+
+  unsigned char iblk[BLOCKSIZE];
+  unsigned char eblk[BLOCKSIZE];
+  int inode = openTable[FD].inode;
+  int ptr = openTable[FD].ptr;
+
+  if (readBlock(mountedDisk, inode, iblk) < 0)
+    return TFS_EIO;
+
+  int ro;
+  memcpy(&ro, iblk + OFF_RW_MODE, sizeof(ro));
+  if (ro != 0) {
+    return TFS_ERONLY;
+  }
+
+  int size;
+  memcpy(&size, iblk + OFF_SIZE, sizeof(size));
+
+  if (ptr < 0) {
+    return TFS_EBADSEEK;
+  }
+  if (ptr >= size) { // don't write in uninitialized regions
+    return TFS_EEOF;
+  }
+
+  int ext = iblk[OFF_LINK];
+  int skip = ptr / DATA_PER_BLOCK;
+
+  for (int i = 0; i < skip; i++) {
+    if (ext == 0)
+      return TFS_EIO;
+
+    if (readBlock(mountedDisk, ext, eblk) < 0)
+      return TFS_EIO;
+
+    ext = eblk[OFF_LINK];
+  }
+
+  if (ext == 0)
+    return TFS_EIO;
+
+  // read target
+  if (readBlock(mountedDisk, ext, eblk) < 0)
+    return TFS_EIO;
+
+  eblk[OFF_DATA + (ptr % DATA_PER_BLOCK)] = (unsigned char)(data & 0xff);
+
+  if (writeBlock(mountedDisk, ext, eblk) < 0)
+    return TFS_EIO;
+
+  int now = (int)time(NULL);
+  memcpy(iblk + OFF_MODIFIED_TIME, &now, sizeof(now));
+
+  if (writeBlock(mountedDisk, inode, iblk) < 0)
+    return TFS_EIO;
+
+  openTable[FD].ptr = ptr + 1;
   return TFS_SUCCESS;
 }
