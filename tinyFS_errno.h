@@ -29,4 +29,8 @@
 #define TFS_ERONLY -16 // operation not permitted on a read-only file
 #define TFS_ECORRUPT -17 // file system failed a consistency check
 
+// encryption errors
+#define TFS_ECRYPTO -18 // failed to encrypt
+#define TFS_EBADPASS -19 // wrong password to decrypt disk
+
 #endif

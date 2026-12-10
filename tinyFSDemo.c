@@ -6,18 +6,24 @@
 #include <stdio.h>
 #include <string.h>
 
+char *password = "hello123";
+char *password2 = "hello1234";
+
 int main() {
   printf("Note that this demo uses sleep functions to test the timestamp "
          "feature.\n");
 
   // make new file system
 
-  int mkfs = tfs_mkfs(DEFAULT_DISK_NAME, DEFAULT_DISK_SIZE);
+  int mkfs = tfs_mkfs(DEFAULT_DISK_NAME, DEFAULT_DISK_SIZE, password);
   printf("mkfs: %d\n", mkfs);
 
   // make new file system
-  int mount = tfs_mount(DEFAULT_DISK_NAME);
-  printf("mount: %d\n", mount);
+  int mount = tfs_mount(DEFAULT_DISK_NAME, password2);
+  printf("mount wrong password: %d (should be -19)\n", mount);
+  
+  mount = tfs_mount(DEFAULT_DISK_NAME, password);
+  printf("mount correct: %d (should be 0)\n", mount);
 
   // open (create) a file
   // set created time for timestamp

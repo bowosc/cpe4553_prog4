@@ -21,7 +21,7 @@ file to be a mountable disk. This includes initializing all data to
 0x00, setting magic numbers, initializing and writing the superblock
 and free blocks. Must return a specified success/error code.
 */
-int tfs_mkfs(char *filename, int nBytes);
+int tfs_mkfs(char *filename, int nBytes, char *password);
 
 /*
 tfs_mount(char *diskname) "mounts" a TinyFS file system located within
@@ -29,7 +29,7 @@ tfs_mount(char *diskname) "mounts" a TinyFS file system located within
 file system is the correct type. In TinyFS, only one file system may be
 mounted at a time. Must return a specified success/error code.
 */
-int tfs_mount(char *diskname);
+int tfs_mount(char *diskname, char *password);
 
 /*
 tfs_unmount(void) "unmounts" the currently mounted file system. Use it

@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <openssl/rand.h>
+#include <openssl/evp.h>
 
 // Block type codes (byte 0 of each block)
 enum BlockModes {
@@ -27,6 +29,9 @@ enum BlockOffsets {
   // Superblock-only
   OFF_NBLOCKS = 4, // int: total number of blocks on the disk
 
+  OFF_SALT = 8, // 16 byte salt for encryption
+  OFF_KEYCHECK = 24, // 16 byte key to check if encryption was successful
+
   // Inode-only
   OFF_NAME = 4,  // file name (up to 10 chars + null)
   OFF_SIZE = 16, // int, file size in bytes
@@ -36,16 +41,26 @@ enum BlockOffsets {
   OFF_MODIFIED_TIME = 24, // int, last-modified
   OFF_ACCESS_TIME = 28,   // int, last-access
   // RDONLY-RW stuff
-  OFF_RW_MODE = 32,
+  OFF_RW_MODE = 32
 };
 
 #define DATA_PER_BLOCK (BLOCKSIZE - OFF_DATA)
 
 #define MAX_OPEN 20
 
+#define KEY_LENGTH 64
+#define SALT_LENGTH 16
+#define CHECK_LENGTH 16
+#define PBKDF2_ITERS 100000
+
+// passthrough functions for disk encryption
+static int readEncryptedBlock(int disk, int bNum, void *block);
+static int writeEncryptedBlock(int disk, int bNum, void *block);
+
 // in-memory state for the one mounted file system
 static int mountedDisk = -1;
 static int numBlocks = 0;
+static unsigned char keyBuf[KEY_LENGTH];
 
 typedef struct openFileEntry {
   int inUse;
@@ -61,7 +76,7 @@ static int allocBlock(void) {
   unsigned char super[BLOCKSIZE];
   unsigned char blk[BLOCKSIZE];
 
-  if (readBlock(mountedDisk, 0, super) < 0)
+  if (readEncryptedBlock(mountedDisk, 0, super) < 0)
     return TFS_EIO;
   int first = super[OFF_LINK];
 
@@ -69,10 +84,10 @@ static int allocBlock(void) {
   if (first == 0)
     return TFS_ENOSPACE;
 
-  if (readBlock(mountedDisk, first, blk) < 0)
+  if (readEncryptedBlock(mountedDisk, first, blk) < 0)
     return TFS_EIO;
   super[OFF_LINK] = blk[OFF_LINK]; // advance the free-list head
-  if (writeBlock(mountedDisk, 0, super) < 0)
+  if (writeEncryptedBlock(mountedDisk, 0, super) < 0)
     return TFS_EIO;
 
   return first;
@@ -83,18 +98,18 @@ static int freeBlock(int bNum) {
   unsigned char super[BLOCKSIZE];
   unsigned char blk[BLOCKSIZE];
 
-  if (readBlock(mountedDisk, 0, super) < 0)
+  if (readEncryptedBlock(mountedDisk, 0, super) < 0)
     return TFS_EIO;
 
   memset(blk, 0, BLOCKSIZE);
   blk[OFF_TYPE] = BLOCK_FREE;
   blk[OFF_MAGIC] = TFS_MAGIC;
   blk[OFF_LINK] = super[OFF_LINK]; // old head becomes our next
-  if (writeBlock(mountedDisk, bNum, blk) < 0)
+  if (writeEncryptedBlock(mountedDisk, bNum, blk) < 0)
     return TFS_EIO;
 
   super[OFF_LINK] = bNum; // new head is this block
-  if (writeBlock(mountedDisk, 0, super) < 0)
+  if (writeEncryptedBlock(mountedDisk, 0, super) < 0)
     return TFS_EIO;
 
   return TFS_SUCCESS;
@@ -106,9 +121,32 @@ specified by 'filename'. Opens the file via libDisk, initializes all
 data to 0x00, sets magic numbers, and initializes/writes the superblock
 and free blocks. Returns a success/error code.
 */
-int tfs_mkfs(char *filename, int size_bytes) {
+int tfs_mkfs(char *filename, int size_bytes, char *password) {
+  if (mountedDisk != -1)
+  {
+    return TFS_EMOUNTED; // prevent overriding mounted disk key
+  }
+
+  if(password == NULL)
+  {
+    return TFS_EBADPASS;
+  }
+
+  unsigned char salt[SALT_LENGTH];
+  if (RAND_bytes(salt, SALT_LENGTH) != 1)
+  {
+    return TFS_ECRYPTO;
+  }
+
+  if (PKCS5_PBKDF2_HMAC(password, strlen(password), salt, SALT_LENGTH, PBKDF2_ITERS, EVP_sha256(), KEY_LENGTH, keyBuf) != 1)
+  {
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
+    return TFS_ECRYPTO;
+  }
+
   int disk = openDisk(filename, size_bytes);
   if (disk < 0) {
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
     return TFS_EDISKOPEN;
   }
 
@@ -118,6 +156,7 @@ int tfs_mkfs(char *filename, int size_bytes) {
   // block into it
   if (total < 2) {
     closeDisk(disk);
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
     return TFS_EDISKSIZE;
   }
 
@@ -131,8 +170,9 @@ int tfs_mkfs(char *filename, int size_bytes) {
   for (int i = 1; i < total; i++) {
     tmp_block[OFF_LINK] = (i + 1 < total) ? (i + 1) : 0;
 
-    if (writeBlock(disk, i, tmp_block) < 0) {
+    if (writeEncryptedBlock(disk, i, tmp_block) < 0) {
       closeDisk(disk);
+      OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
       return TFS_EIO;
     }
   }
@@ -144,12 +184,27 @@ int tfs_mkfs(char *filename, int size_bytes) {
   tmp_block[OFF_LINK] = 1; // first free block
   memcpy(tmp_block + OFF_NBLOCKS, &total, sizeof(int));
 
-  if (writeBlock(disk, 0, tmp_block) < 0) {
+  // salt at 8
+  memcpy(tmp_block + OFF_SALT, salt, SALT_LENGTH);
+  
+  // key check at 24
+  unsigned char hash[32];
+  if (EVP_Digest(keyBuf, KEY_LENGTH, hash, NULL, EVP_sha256(), NULL)!= 1)
+  {
     closeDisk(disk);
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
+    return TFS_ECRYPTO;
+  }
+  memcpy(tmp_block + OFF_KEYCHECK, hash, CHECK_LENGTH);
+
+  if (writeEncryptedBlock(disk, 0, tmp_block) < 0) {
+    closeDisk(disk);
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
     return TFS_EIO;
   }
 
   closeDisk(disk);
+  OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on f
   return TFS_SUCCESS;
 }
 
@@ -158,11 +213,16 @@ Mounts the TinyFS file system located within 'diskname'. Verifies the
 file system is the correct type (magic number). Only one file system
 may be mounted at a time. Returns a success/error code.
 */
-int tfs_mount(char *diskname) {
+int tfs_mount(char *diskname, char *password) {
 
   // no file system mounted
   if (mountedDisk != -1)
     return TFS_EMOUNTED;
+
+  if(password == NULL)
+  {
+    return TFS_EBADPASS;
+  }
 
   int disk = openDisk(diskname, 0); // open existing disk without erasing it
 
@@ -171,7 +231,7 @@ int tfs_mount(char *diskname) {
     return TFS_EDISKOPEN;
 
   unsigned char super[BLOCKSIZE];
-  if (readBlock(disk, 0, super) < 0) {
+  if (readEncryptedBlock(disk, 0, super) < 0) {
     closeDisk(disk);
     return TFS_EIO;
   }
@@ -180,6 +240,30 @@ int tfs_mount(char *diskname) {
 
     // bad magic. magic number doesn't match the magic number we set
     return TFS_EBADMAGIC;
+  }
+
+  unsigned char salt[SALT_LENGTH];
+  memcpy(salt, super + OFF_SALT, SALT_LENGTH);
+
+  if (PKCS5_PBKDF2_HMAC(password, strlen(password), salt, SALT_LENGTH, PBKDF2_ITERS, EVP_sha256(), KEY_LENGTH, keyBuf) != 1)
+  {
+    closeDisk(disk);
+    return TFS_ECRYPTO;
+  }
+
+  unsigned char hash[32];
+  if (EVP_Digest(keyBuf, KEY_LENGTH, hash, NULL, EVP_sha256(), NULL)!= 1)
+  {
+    closeDisk(disk);
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH);
+    return TFS_ECRYPTO;
+  }
+
+  if(memcmp(hash, super + OFF_KEYCHECK, CHECK_LENGTH) != 0)
+  {
+    closeDisk(disk);
+    OPENSSL_cleanse(keyBuf, KEY_LENGTH);
+    return TFS_EBADPASS;
   }
 
   mountedDisk = disk;
@@ -200,6 +284,7 @@ int tfs_unmount(void) {
     return TFS_ENOTMOUNTED;
 
   closeDisk(mountedDisk);
+  OPENSSL_cleanse(keyBuf, KEY_LENGTH); // wipe key on failure
   mountedDisk = -1;
   numBlocks = 0;
 
@@ -226,7 +311,7 @@ fileDescriptor tfs_openFile(char *name) {
 
   // look for an existing inode with this name
   for (int i = 1; i < numBlocks; i++) {
-    if (readBlock(mountedDisk, i, blk) < 0)
+    if (readEncryptedBlock(mountedDisk, i, blk) < 0)
       return TFS_EIO;
 
     // big if statement
@@ -236,7 +321,7 @@ fileDescriptor tfs_openFile(char *name) {
       // set access time to now
       int now = (int)time(NULL);
       memcpy(blk + OFF_ACCESS_TIME, &now, sizeof(int));
-      writeBlock(mountedDisk, i, blk);
+      writeEncryptedBlock(mountedDisk, i, blk);
 
       inode = i;
       break;
@@ -266,7 +351,7 @@ fileDescriptor tfs_openFile(char *name) {
     int zero = 0;
     memcpy(blk + OFF_SIZE, &zero, sizeof(int));
 
-    if (writeBlock(mountedDisk, inode, blk) < 0)
+    if (writeEncryptedBlock(mountedDisk, inode, blk) < 0)
       return TFS_EIO;
   }
 
@@ -315,7 +400,7 @@ int tfs_readFileInfo(fileDescriptor FD) {
     return TFS_EBADFD; // bad fd
 
   unsigned char iblk[BLOCKSIZE];
-  if (readBlock(mountedDisk, openTable[FD].inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, openTable[FD].inode, iblk) < 0)
     return TFS_EIO;
 
   // return the file's creation time
@@ -334,7 +419,7 @@ int tfs_getFileModifiedTime(fileDescriptor FD) {
     return TFS_EBADFD; // bad fd
 
   unsigned char iblk[BLOCKSIZE];
-  if (readBlock(mountedDisk, openTable[FD].inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, openTable[FD].inode, iblk) < 0)
     return TFS_EIO;
 
   // return the file's creation time
@@ -353,7 +438,7 @@ int tfs_getFileAccessedTime(fileDescriptor FD) {
     return TFS_EBADFD; // bad fd
 
   unsigned char iblk[BLOCKSIZE];
-  if (readBlock(mountedDisk, openTable[FD].inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, openTable[FD].inode, iblk) < 0)
     return TFS_EIO;
 
   // return the file's creation time
@@ -380,7 +465,7 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
   unsigned char iblk[BLOCKSIZE];
   unsigned char eblk[BLOCKSIZE];
   int inode = openTable[FD].inode;
-  if (readBlock(mountedDisk, inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
   int ro;
@@ -393,7 +478,7 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
   // free the old extent chain, if any
   int ext = iblk[OFF_LINK];
   while (ext != 0) {
-    if (readBlock(mountedDisk, ext, eblk) < 0)
+    if (readEncryptedBlock(mountedDisk, ext, eblk) < 0)
       return TFS_EIO;
     int next = eblk[OFF_LINK];
     freeBlock(ext);
@@ -419,7 +504,7 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
     eblk[OFF_LINK] = 0;
 
     memcpy(eblk + OFF_DATA, buffer + written, chunk);
-    if (writeBlock(mountedDisk, b, eblk) < 0)
+    if (writeEncryptedBlock(mountedDisk, b, eblk) < 0)
       return TFS_EIO;
     written += chunk;
 
@@ -428,10 +513,10 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
     } else {
       // point the previous extent at this one
       unsigned char pblk[BLOCKSIZE];
-      if (readBlock(mountedDisk, prev, pblk) < 0)
+      if (readEncryptedBlock(mountedDisk, prev, pblk) < 0)
         return TFS_EIO;
       pblk[OFF_LINK] = b;
-      if (writeBlock(mountedDisk, prev, pblk) < 0)
+      if (writeEncryptedBlock(mountedDisk, prev, pblk) < 0)
         return TFS_EIO;
     }
     prev = b;
@@ -444,7 +529,7 @@ int tfs_writeFile(fileDescriptor FD, char *buffer, int size) {
   // update modified time
   int now = (int)time(NULL);
   memcpy(iblk + OFF_MODIFIED_TIME, &now, sizeof(int));
-  if (writeBlock(mountedDisk, inode, iblk) < 0)
+  if (writeEncryptedBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
   openTable[FD].ptr = 0;
@@ -465,7 +550,7 @@ int tfs_deleteFile(fileDescriptor FD) {
   unsigned char iblk[BLOCKSIZE];
   unsigned char eblk[BLOCKSIZE];
   int inode = openTable[FD].inode;
-  if (readBlock(mountedDisk, inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
   int ro;
@@ -478,7 +563,7 @@ int tfs_deleteFile(fileDescriptor FD) {
   // free every data extent, then the inode itself
   int ext = iblk[OFF_LINK];
   while (ext != 0) {
-    if (readBlock(mountedDisk, ext, eblk) < 0)
+    if (readEncryptedBlock(mountedDisk, ext, eblk) < 0)
       return TFS_EIO;
     int next = eblk[OFF_LINK];
     freeBlock(ext);
@@ -507,7 +592,7 @@ int tfs_readByte(fileDescriptor FD, char *buffer) {
   unsigned char eblk[BLOCKSIZE];
   int inode = openTable[FD].inode;
   int ptr = openTable[FD].ptr;
-  if (readBlock(mountedDisk, inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
   int size;
@@ -522,13 +607,13 @@ int tfs_readByte(fileDescriptor FD, char *buffer) {
   int skip = ptr / DATA_PER_BLOCK;
   for (int i = 0; i < skip; i++) {
     // as long as it doesn't fail
-    if (readBlock(mountedDisk, ext, eblk) < 0)
+    if (readEncryptedBlock(mountedDisk, ext, eblk) < 0)
       return TFS_EIO;
     ext = eblk[OFF_LINK];
   }
 
   // as long as it doesn't fail
-  if (readBlock(mountedDisk, ext, eblk) < 0)
+  if (readEncryptedBlock(mountedDisk, ext, eblk) < 0)
     return TFS_EIO;
 
   *buffer = eblk[OFF_DATA + (ptr % DATA_PER_BLOCK)];
@@ -578,7 +663,7 @@ int tfs_makeRO(char *name) {
 
   // look for an existing inode with this name
   for (int i = 1; i < numBlocks; i++) {
-    if (readBlock(mountedDisk, i, blk) < 0)
+    if (readEncryptedBlock(mountedDisk, i, blk) < 0)
       return TFS_EIO;
 
     // big if statement
@@ -592,7 +677,7 @@ int tfs_makeRO(char *name) {
       int rw_only = 1;
       memcpy(blk + OFF_RW_MODE, &rw_only, sizeof(int));
 
-      if (writeBlock(mountedDisk, i, blk) < 0)
+      if (writeEncryptedBlock(mountedDisk, i, blk) < 0)
         return TFS_EIO;
 
       inode = i;
@@ -624,7 +709,7 @@ int tfs_makeRW(char *name) {
 
   // look for an existing inode with this name
   for (int i = 1; i < numBlocks; i++) {
-    if (readBlock(mountedDisk, i, blk) < 0)
+    if (readEncryptedBlock(mountedDisk, i, blk) < 0)
       return TFS_EIO;
 
     // big if statement
@@ -638,7 +723,7 @@ int tfs_makeRW(char *name) {
       int rw = 0;
       memcpy(blk + OFF_RW_MODE, &rw, sizeof(int));
 
-      if (writeBlock(mountedDisk, i, blk) < 0)
+      if (writeEncryptedBlock(mountedDisk, i, blk) < 0)
         return TFS_EIO;
 
       inode = i;
@@ -670,7 +755,7 @@ int tfs_writeByte(fileDescriptor FD, unsigned int data) {
   int inode = openTable[FD].inode;
   int ptr = openTable[FD].ptr;
 
-  if (readBlock(mountedDisk, inode, iblk) < 0)
+  if (readEncryptedBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
   int ro;
@@ -696,7 +781,7 @@ int tfs_writeByte(fileDescriptor FD, unsigned int data) {
     if (ext == 0)
       return TFS_EIO;
 
-    if (readBlock(mountedDisk, ext, eblk) < 0)
+    if (readEncryptedBlock(mountedDisk, ext, eblk) < 0)
       return TFS_EIO;
 
     ext = eblk[OFF_LINK];
@@ -706,20 +791,115 @@ int tfs_writeByte(fileDescriptor FD, unsigned int data) {
     return TFS_EIO;
 
   // read target
-  if (readBlock(mountedDisk, ext, eblk) < 0)
+  if (readEncryptedBlock(mountedDisk, ext, eblk) < 0)
     return TFS_EIO;
 
   eblk[OFF_DATA + (ptr % DATA_PER_BLOCK)] = (unsigned char)(data & 0xff);
 
-  if (writeBlock(mountedDisk, ext, eblk) < 0)
+  if (writeEncryptedBlock(mountedDisk, ext, eblk) < 0)
     return TFS_EIO;
 
   int now = (int)time(NULL);
   memcpy(iblk + OFF_MODIFIED_TIME, &now, sizeof(now));
 
-  if (writeBlock(mountedDisk, inode, iblk) < 0)
+  if (writeEncryptedBlock(mountedDisk, inode, iblk) < 0)
     return TFS_EIO;
 
   openTable[FD].ptr = ptr + 1;
+  return TFS_SUCCESS;
+}
+
+static int readEncryptedBlock(int disk, int bNum, void *block)
+{
+  if (bNum == 0)
+  {
+    return readBlock(disk, bNum, block);
+  }
+
+  unsigned char buf[BLOCKSIZE];
+  if (readBlock(disk, bNum, buf) < 0)
+  {
+    return TFS_EIO;
+  }
+
+  unsigned char tweak[16];
+  memset(tweak, 0, 16);
+  memcpy(tweak, &bNum, sizeof(int));
+
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new(); // new cipher
+  if (ctx == NULL)
+  {
+    return TFS_ECRYPTO; 
+  }
+
+  if (EVP_DecryptInit_ex(ctx, EVP_aes_256_xts(), NULL, keyBuf, tweak) != 1) // set up decryption
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_ECRYPTO;
+  }
+
+  int outLen;
+  if((EVP_DecryptUpdate(ctx, block, &outLen, buf, BLOCKSIZE) != 1) || (outLen != BLOCKSIZE)) // decrypt and check the whole block succeeded
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_ECRYPTO;
+  }
+
+  int finalLen;
+  if((EVP_DecryptFinal_ex(ctx, (unsigned char *)block + outLen, &finalLen) != 1)) // finish
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_ECRYPTO;
+  }
+
+  EVP_CIPHER_CTX_free(ctx); // clean up
+  return TFS_SUCCESS;
+}
+
+static int writeEncryptedBlock(int disk, int bNum, void *block)
+{
+  if (bNum == 0)
+  {
+    return writeBlock(disk, bNum, block);
+  }
+
+  unsigned char tweak[16];
+  memset(tweak, 0, 16);
+  memcpy(tweak, &bNum, sizeof(int));
+
+  EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new(); // new cipher
+  if (ctx == NULL)
+  {
+    return TFS_ECRYPTO; 
+  }
+
+  if (EVP_EncryptInit_ex(ctx, EVP_aes_256_xts(), NULL, keyBuf, tweak) != 1) // set up encryption
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_ECRYPTO;
+  }
+
+  unsigned char buf[BLOCKSIZE];
+  int outLen;
+  if((EVP_EncryptUpdate(ctx, buf, &outLen, block, BLOCKSIZE) != 1) || (outLen != BLOCKSIZE)) // encrypt and check the whole block succeeded
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_ECRYPTO;
+  }
+
+  int finalLen;
+  if((EVP_EncryptFinal_ex(ctx, (unsigned char *)buf + outLen, &finalLen) != 1)) // finish
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_ECRYPTO;
+  }
+
+  if (writeBlock(disk, bNum, buf) != 0)
+  {
+    EVP_CIPHER_CTX_free(ctx);
+    return TFS_EIO;
+  }
+
+  EVP_CIPHER_CTX_free(ctx); // clean up
   return TFS_SUCCESS;
 }
